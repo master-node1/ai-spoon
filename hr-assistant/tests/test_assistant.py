@@ -13,6 +13,7 @@ from langchain_core.language_models import FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from streamlit.testing.v1 import AppTest
 
 # Add hr-assistant/ to the places Python imports from, so the imports below work.
@@ -244,8 +245,9 @@ def test_missing_settings_are_named(monkeypatch):
 
 def test_qdrant_cloud_creates_the_embeddings(monkeypatch):
     """With a cloud cluster, we send plain text and the model's name, and load no local model."""
-    # Point to a made-up cluster. Creating the client doesn't connect yet.
+    # Point to a made-up cluster, and skip the check that it answers.
     monkeypatch.setenv("QDRANT_URL", "https://example.eu-west-1.aws.cloud.qdrant.io")
+    monkeypatch.setattr(vector_store, "check_connection", lambda client, url: None)
     client = vector_store.connect()
     # Fail the test if anything loads the local model.
     monkeypatch.setattr(vector_store, "LocalEmbeddings", lambda: pytest.fail("loaded the local model"))
@@ -274,3 +276,48 @@ def test_a_blocked_model_download_says_what_to_do(monkeypatch):
     # pytest.raises() passes only if the code inside raises this error with this text.
     with pytest.raises(RuntimeError, match="set QDRANT_URL"):
         vector_store.LocalEmbeddings()
+
+
+def test_a_short_connection_problem_is_tried_again(monkeypatch):
+    """One failed connection doesn't stop the app."""
+    # The first answer is an error, and the second is normal. next() takes them in order.
+    answers = iter([ResponseHandlingException(OSError("cut off")), False])
+
+    def answer(name):
+        """Stand in for the server: raise the next answer if it is an error, or else return it."""
+        result = next(answers)
+        # isinstance() tells an error from a normal answer.
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    client = QdrantClient(":memory:")
+    monkeypatch.setattr(client, "collection_exists", answer)
+    # Don't really wait between the tries.
+    monkeypatch.setattr(vector_store, "SECONDS_BETWEEN_TRIES", 0)
+    vector_store.check_connection(client, "https://example")
+    # list() collects what is left, so an empty list means that both answers were used.
+    assert list(answers) == []
+
+
+# The first error is a broken connection, and the second a wrong key.
+@pytest.mark.parametrize(
+    "error, advice",
+    [
+        (ResponseHandlingException(OSError("cut off")), "after 3 tries.*cluster is running"),
+        (UnexpectedResponse(403, "Forbidden", b"", None), "status 403.*QDRANT_API_KEY"),
+    ],
+)
+def test_a_failed_connection_says_what_to_check(monkeypatch, error, advice):
+    """The message names the things that can be wrong."""
+
+    def fail(name):
+        """Stand in for a server that always fails."""
+        raise error
+
+    client = QdrantClient(":memory:")
+    monkeypatch.setattr(client, "collection_exists", fail)
+    monkeypatch.setattr(vector_store, "SECONDS_BETWEEN_TRIES", 0)
+    # pytest.raises() passes only if the code inside raises this error with this text.
+    with pytest.raises(RuntimeError, match=advice):
+        vector_store.check_connection(client, "https://example")

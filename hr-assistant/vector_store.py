@@ -9,6 +9,7 @@ container. Without it, it is a folder on your computer. The rest of the code is 
 """
 
 import os
+import time
 from pathlib import Path
 
 from fastembed import TextEmbedding
@@ -16,6 +17,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from qdrant_client.models import Distance, VectorParams
 from qdrant_client.models import Document as TextToEmbed
 
@@ -25,6 +27,10 @@ COLLECTION = "hr_policies"
 # The model that turns text into vectors, and how many numbers it gives per text.
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 VECTOR_SIZE = 384
+
+# How often to try to reach a Qdrant server, because a connection can fail for a moment.
+CONNECTION_TRIES = 3
+SECONDS_BETWEEN_TRIES = 3
 
 # Path(__file__).parent is the folder this file is in, so the local database
 # always lands in hr-assistant/qdrant_db, wherever you run the command from.
@@ -85,12 +91,37 @@ class LocalEmbeddings(Embeddings):
         return self.embed_documents([text])[0]
 
 
+def check_connection(client: QdrantClient, url: str) -> None:
+    """Try to reach the Qdrant server a few times. Raises RuntimeError with advice if it can't be reached."""
+    for attempt in range(1, CONNECTION_TRIES + 1):
+        try:
+            # Ask a small question. We only care that the server answers.
+            client.collection_exists(COLLECTION)
+            return
+        except UnexpectedResponse as error:
+            # The server answered, but refused. Trying again would give the same answer.
+            raise RuntimeError(
+                f"Qdrant at {url} refused the request (status {error.status_code}). "
+                "Check QDRANT_URL and QDRANT_API_KEY in .env. The key may have expired."
+            ) from error
+        except ResponseHandlingException as error:
+            if attempt == CONNECTION_TRIES:
+                raise RuntimeError(
+                    f"Could not connect to Qdrant at {url} after {attempt} tries. The last error was: {error}. "
+                    "Check in the Qdrant console that the cluster is running, that QDRANT_URL in .env is its "
+                    "endpoint, and that your network or VPN allows the connection."
+                ) from error
+            # print() shows why it takes longer. sleep() waits, in case the problem passes.
+            print(f"Could not reach Qdrant, trying again in {SECONDS_BETWEEN_TRIES} seconds...")
+            time.sleep(SECONDS_BETWEEN_TRIES)
+
+
 def connect() -> QdrantClient:
     """Connect to Qdrant: the server at QDRANT_URL if it is set, or else a local folder."""
     # os.getenv() reads a setting, and returns None when it is not there.
     url = os.getenv("QDRANT_URL")
     if url:
-        return QdrantClient(
+        client = QdrantClient(
             url=url,
             # "or None" turns an empty key into no key, because the Docker container has none.
             api_key=os.getenv("QDRANT_API_KEY") or None,
@@ -102,6 +133,9 @@ def connect() -> QdrantClient:
             # few functions we use work in both, so skip the check that warns about it.
             check_compatibility=False,
         )
+        # Creating the client doesn't connect yet, so check now that the server answers.
+        check_connection(client, url)
+        return client
     # The local folder. Only one program can have it open at a time.
     # The extra setting is needed because Streamlit answers each message in a new thread.
     return QdrantClient(path=str(LOCAL_DB_DIR), force_disable_check_same_thread=True)

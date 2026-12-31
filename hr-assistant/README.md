@@ -190,9 +190,10 @@ To load the policies again, run `docker compose run --rm ingest`. Without Docker
 | "Add ... to the .env file" | Fill in the settings it names, and restart the app |
 | `service "ingest" didn't complete successfully` | Run `docker compose logs ingest`. The last lines say what went wrong |
 | "The embedding model could not be downloaded" | Your network blocks Hugging Face. [Use Qdrant Cloud](#use-the-hosted-vector-database), which creates the embeddings for you |
+| "Could not connect to Qdrant" | Check in the [Qdrant console](https://cloud.qdrant.io) that the cluster is running, and that `QDRANT_URL` is its endpoint. If both are right, your network or VPN may block it |
+| "Qdrant ... refused the request" | Check `QDRANT_URL` and `QDRANT_API_KEY`. The key may have expired |
 | An error that mentions "inference" | In the Qdrant console, open your cluster's **Inference** tab, and turn inference on |
 | "The vector database is empty" | Load the policies again, and reload the page |
 | Answers use an old policy | Load the policies again |
 | "Storage folder ... is already accessed" | The local folder allows one program at a time. Stop the app before you run another command |
 | "port is already allocated" | Another program uses the port. Set `APP_PORT` or `QDRANT_PORT` in `.env` to a free one |
-| Qdrant can't be reached, or says "forbidden" | Check in the Qdrant console that the cluster isn't suspended and the key hasn't expired |
