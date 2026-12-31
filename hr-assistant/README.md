@@ -32,7 +32,7 @@ cp .env.example .env             # Windows: copy .env.example .env
 docker compose up -d --build
 ```
 
-Open <http://localhost:8501>. The first start takes a few minutes, because it downloads the packages and the embedding model.
+Open <http://localhost:8501>. The first start takes a few minutes, because it downloads the packages and, without Qdrant Cloud, the embedding model.
 
 | To do this | Run |
 | --- | --- |
@@ -43,7 +43,7 @@ Open <http://localhost:8501>. The first start takes a few minutes, because it do
 | Stop | `docker compose down` |
 | Stop, and delete the stored vectors and the embedding model | `docker compose down -v` |
 
-This starts its own Qdrant database, so no Qdrant account is needed. To use Qdrant Cloud instead, see [Use the hosted vector database](#use-the-hosted-vector-database).
+This starts its own Qdrant database, so no Qdrant account is needed. If your network blocks huggingface.co, as many company networks do, set up [Qdrant Cloud](#use-the-hosted-vector-database) first. Nothing is then downloaded from Hugging Face.
 
 ## What is RAG?
 
@@ -72,7 +72,7 @@ flowchart LR
 
 | Part | Choice | Cost |
 | --- | --- | --- |
-| Embeddings | all-MiniLM-L6-v2, on your computer | Free |
+| Embeddings | all-MiniLM-L6-v2, created by Qdrant Cloud if you use it, or else on your computer | Free |
 | Vector database | [Qdrant Cloud](https://qdrant.tech/pricing/) free cluster, Docker or a local folder | Free |
 | LLM | Claude Haiku 5.5 by default | Roughly $0.25 per 1,000 questions (an estimate, not measured) |
 
@@ -92,7 +92,7 @@ cp .env.example .env             # Windows: copy .env.example .env
 
 Open `.env`, and paste your LLM key next to its name. For the default, Claude, that is `ANTHROPIC_API_KEY`. Then:
 
-**1. Load the policies into the vector database.** The first run also downloads the embedding model (about 90 MB). The vectors go to a local folder, `qdrant_db/`.
+**1. Load the policies into the vector database.** Without Qdrant Cloud, the first run also downloads the embedding model (about 90 MB) from Hugging Face, and the vectors go to a local folder, `qdrant_db/`.
 
 ```bash
 python ingest.py
@@ -118,7 +118,7 @@ Good first questions:
 
 ## Use the hosted vector database
 
-Both ways of running the app can use a free Qdrant Cloud cluster.
+Both ways of running the app can use a free Qdrant Cloud cluster. It also creates the embeddings, which Qdrant calls [Cloud Inference](https://qdrant.tech/documentation/cloud/inference/). That is free, and means there is no embedding model to download. Qdrant runs this model in the US, also for clusters in other regions.
 
 1. Sign up at [cloud.qdrant.io](https://cloud.qdrant.io), and create a cluster with the **Free** option.
 2. Copy the cluster's endpoint into `.env` as `QDRANT_URL`.
@@ -170,7 +170,7 @@ Read the code in this order:
 
 ## Change it
 
-- **Use your own policies:** put `.md`, `.txt` or `.pdf` files in `policies/`, then [load them again](#if-something-goes-wrong). The policies are stored in Qdrant Cloud if you use it, and the excerpts and questions go to the LLM provider, so don't use confidential files without permission. Scanned PDFs have no text to read.
+- **Use your own policies:** put `.md`, `.txt` or `.pdf` files in `policies/`, then [load them again](#if-something-goes-wrong). If you use Qdrant Cloud, it stores the policies and receives the questions. The excerpts and questions go to the LLM provider, so don't use confidential files without permission. Scanned PDFs have no text to read.
 - **Experiment:** change `CHUNKS_PER_QUESTION` in `assistant.py`, or `chunk_size` in `ingest.py`, and see what the search finds now.
 
 ## Test it
@@ -179,7 +179,7 @@ Read the code in this order:
 python -m pytest
 ```
 
-The tests check the search and what is sent to the LLM. They use a fake LLM, so they don't tell you how good the real answers are.
+The tests check the search and what is sent to the LLM. They use a fake LLM, so they don't tell you how good the real answers are. If your network blocks Hugging Face, the tests that need the embedding model are skipped.
 
 ## If something goes wrong
 
@@ -188,6 +188,9 @@ To load the policies again, run `docker compose run --rm ingest`. Without Docker
 | Message | Fix |
 | --- | --- |
 | "Add ... to the .env file" | Fill in the settings it names, and restart the app |
+| `service "ingest" didn't complete successfully` | Run `docker compose logs ingest`. The last lines say what went wrong |
+| "The embedding model could not be downloaded" | Your network blocks Hugging Face. [Use Qdrant Cloud](#use-the-hosted-vector-database), which creates the embeddings for you |
+| An error that mentions "inference" | In the Qdrant console, open your cluster's **Inference** tab, and turn inference on |
 | "The vector database is empty" | Load the policies again, and reload the page |
 | Answers use an old policy | Load the policies again |
 | "Storage folder ... is already accessed" | The local folder allows one program at a time. Stop the app before you run another command |

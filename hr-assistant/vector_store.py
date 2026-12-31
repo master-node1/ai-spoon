@@ -17,6 +17,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams
+from qdrant_client.models import Document as TextToEmbed
 
 # A collection is like a table: a named group of texts and vectors.
 COLLECTION = "hr_policies"
@@ -30,8 +31,27 @@ VECTOR_SIZE = 384
 LOCAL_DB_DIR = Path(__file__).parent / "qdrant_db"
 
 
+class CloudEmbeddings(Embeddings):
+    """Lets Qdrant Cloud turn text into vectors, so there is no model to download.
+
+    Qdrant calls this Cloud Inference. The model is free, also on a free cluster.
+    Instead of vectors, we return the text with the name of the model, and
+    Qdrant Cloud creates the vector when the text arrives there.
+    """
+
+    def embed_documents(self, texts: list[str]) -> list[TextToEmbed]:
+        """Label many texts for embedding. LangChain calls this when we store chunks."""
+        # TextToEmbed is Qdrant's way to say "make a vector from this text, with this model".
+        return [TextToEmbed(text=text, model=EMBEDDING_MODEL) for text in texts]
+
+    def embed_query(self, text: str) -> TextToEmbed:
+        """Label one question for embedding. LangChain calls this when we search."""
+        # Reuse embed_documents with a list of one text, and take the only result.
+        return self.embed_documents([text])[0]
+
+
 class LocalEmbeddings(Embeddings):
-    """Turns text into vectors on your own machine, so embeddings cost nothing.
+    """Turns text into vectors on your own machine. Used when there is no Qdrant Cloud cluster.
 
     LangChain accepts any class that has the two embed_* methods below. To use
     another embedding model, change EMBEDDING_MODEL and VECTOR_SIZE above. Then
@@ -39,10 +59,19 @@ class LocalEmbeddings(Embeddings):
     """
 
     def __init__(self):
-        """Load the embedding model. Its files (about 90 MB) download on first use."""
+        """Load the embedding model. Its files (about 90 MB) download from Hugging Face on first use."""
         # Path.home() is your user folder. Without cache_dir, the files would go to
         # a temporary folder and download again after a restart.
-        self._model = TextEmbedding(EMBEDDING_MODEL, cache_dir=str(Path.home() / ".cache" / "fastembed"))
+        cache_dir = str(Path.home() / ".cache" / "fastembed")
+        try:
+            # TextEmbedding() finds the model in the cache, or downloads it.
+            self._model = TextEmbedding(EMBEDDING_MODEL, cache_dir=cache_dir)
+        except ValueError as error:
+            # Say what to do, because FastEmbed's own message doesn't.
+            raise RuntimeError(
+                "The embedding model could not be downloaded from huggingface.co. If your network blocks that "
+                "site, set QDRANT_URL and QDRANT_API_KEY in .env, so that Qdrant Cloud creates the embeddings."
+            ) from error
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """Turn many texts into vectors. LangChain calls this when we store chunks."""
@@ -61,9 +90,18 @@ def connect() -> QdrantClient:
     # os.getenv() reads a setting, and returns None when it is not there.
     url = os.getenv("QDRANT_URL")
     if url:
-        # A Qdrant server: the hosted cluster, or the Docker container, which has no key.
-        # "or None" turns an empty key into no key. timeout=30 allows a slow connection 30 seconds.
-        return QdrantClient(url=url, api_key=os.getenv("QDRANT_API_KEY") or None, timeout=30)
+        return QdrantClient(
+            url=url,
+            # "or None" turns an empty key into no key, because the Docker container has none.
+            api_key=os.getenv("QDRANT_API_KEY") or None,
+            # Allow a slow connection 30 seconds.
+            timeout=30,
+            # Only Qdrant Cloud can create embeddings for us.
+            cloud_inference="cloud.qdrant.io" in url,
+            # Qdrant Cloud runs a newer version than the client that LangChain supports. The
+            # few functions we use work in both, so skip the check that warns about it.
+            check_compatibility=False,
+        )
     # The local folder. Only one program can have it open at a time.
     # The extra setting is needed because Streamlit answers each message in a new thread.
     return QdrantClient(path=str(LOCAL_DB_DIR), force_disable_check_same_thread=True)
@@ -78,8 +116,15 @@ def has_policies(client: QdrantClient) -> bool:
 
 def open_vector_store(client: QdrantClient) -> QdrantVectorStore:
     """Wrap our collection in the LangChain class that can embed and search."""
-    # LocalEmbeddings() loads the model that turns texts and questions into vectors.
-    return QdrantVectorStore(client=client, collection_name=COLLECTION, embedding=LocalEmbeddings())
+    # Choose who turns texts and questions into vectors: Qdrant Cloud or this computer.
+    embeddings = CloudEmbeddings() if client.cloud_inference else LocalEmbeddings()
+    return QdrantVectorStore(
+        client=client,
+        collection_name=COLLECTION,
+        embedding=embeddings,
+        # Skip a check that measures a vector, because CloudEmbeddings doesn't return one.
+        validate_collection_config=False,
+    )
 
 
 def replace_all_chunks(client: QdrantClient, chunks: list[Document]) -> None:
@@ -89,11 +134,13 @@ def replace_all_chunks(client: QdrantClient, chunks: list[Document]) -> None:
     left behind. It is fine for a few hundred chunks. A large collection would
     update only what changed.
     """
+    # Load the embeddings first, so that a problem there leaves the old policies in place.
+    store = open_vector_store(client)
     # Delete the collection if an earlier run made one.
     if client.collection_exists(COLLECTION):
         client.delete_collection(COLLECTION)
     # Create it again. VectorParams says how long each vector is, and COSINE
     # compares vectors by the angle between them, the usual choice for text.
     client.create_collection(COLLECTION, vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE))
-    # add_documents() embeds every chunk, and sends the text and vector to Qdrant.
-    open_vector_store(client).add_documents(chunks)
+    # add_documents() has every chunk embedded, and stores the text and vector in Qdrant.
+    store.add_documents(chunks)
