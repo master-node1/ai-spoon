@@ -1,0 +1,11 @@
+langchain>=1.7,<2
+langchain-anthropic>=1.9,<2
+langchain-deepseek>=1.2,<2
+langchain-openai>=1.8,<2
+langchain-qdrant>=1.2,<2
+langchain-text-splitters>=1.2,<2
+fastembed>=0.10,<0.11
+pypdf>=7,<8
+python-dotenv>=1.2,<2
+streamlit>=1.69,<2
+pytest>=9,<10

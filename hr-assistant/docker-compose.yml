@@ -1,0 +1,75 @@
+# AI HR assistant - runs the whole app with one command.
+# Usage:
+#   cp .env.example .env          (then add your LLM key)
+#   docker compose up -d --build
+#   open http://localhost:8501
+name: hr-assistant
+
+# Settings that every service below shares. "&logging" names them, and "*logging" reuses them.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+# Settings shared by the two services that run our own code.
+x-app: &app
+  build: .
+  image: hr-assistant
+  # Passes the keys in .env to the container. They are not stored in the image.
+  env_file: .env
+  environment:
+    # Use the hosted Qdrant if .env names one, or else the qdrant service below.
+    QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+  volumes:
+    # Read the policies from your folder, so that a change needs no rebuild.
+    - ./policies:/app/policies:ro
+    # Keep the embedding model, so that it downloads only once.
+    - model-cache:/home/app/.cache/fastembed
+  logging: *logging
+
+services:
+  # The vector database. It stays unused if .env points to Qdrant Cloud.
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    container_name: hr-assistant-qdrant
+    restart: unless-stopped
+    # 127.0.0.1 means only this computer can connect. The dashboard is at /dashboard.
+    ports: ["127.0.0.1:${QDRANT_PORT:-6333}:6333"]
+    volumes: [qdrant-data:/qdrant/storage]
+    healthcheck:
+      # The image has no curl, so this checks that the port accepts a connection.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+
+  # Loads the policies, then stops. Run it again after a policy change:
+  #   docker compose run --rm ingest
+  ingest:
+    <<: *app
+    container_name: hr-assistant-ingest
+    command: ["python", "ingest.py"]
+    depends_on:
+      qdrant: { condition: service_healthy }
+
+  # The chat page. It starts once the policies are loaded.
+  app:
+    <<: *app
+    container_name: hr-assistant-app
+    restart: unless-stopped
+    # Only this computer can open the page, because the app has no login.
+    ports: ["127.0.0.1:${APP_PORT:-8501}:8501"]
+    depends_on:
+      ingest: { condition: service_completed_successfully }
+    healthcheck:
+      # Streamlit answers at this address when it is ready.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+# Named volumes keep their data when the containers are removed.
+volumes:
+  qdrant-data:
+  model-cache:
