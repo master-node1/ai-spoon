@@ -42,9 +42,22 @@ PROVIDERS = {
         {"base_url": "https://api.minimax.io/anthropic", "max_tokens": 16_000, "effort": "low"},
     ),
     # Any service that copies the OpenAI API, such as OpenRouter, Groq or Ollama.
-    # It also needs LLM_BASE_URL and LLM_MODEL.
+    # It also needs LLM_BASE_URL and LLM_MODEL. The key is optional.
     "custom": Provider("openai", "LLM_API_KEY"),
 }
+
+
+def reach_own_computer(url: str) -> str:
+    """Make an address on your own computer work from inside Docker too.
+
+    Inside a container, "localhost" is the container itself. Docker's name for
+    your computer is "host.docker.internal". The Dockerfile sets RUNNING_IN_DOCKER.
+    """
+    if os.getenv("RUNNING_IN_DOCKER"):
+        # replace() swaps the name, and leaves every other address as it is.
+        for name in ("//localhost", "//127.0.0.1"):
+            url = url.replace(name, "//host.docker.internal")
+    return url
 
 
 def load_model() -> BaseChatModel:
@@ -64,13 +77,21 @@ def load_model() -> BaseChatModel:
     options = dict(provider.options)
     needed = {provider.key_name: api_key, "LLM_MODEL": model}
     if name == "custom":
-        options["base_url"] = needed["LLM_BASE_URL"] = os.getenv("LLM_BASE_URL")
+        needed["LLM_BASE_URL"] = os.getenv("LLM_BASE_URL")
+        # A service on your own computer often has no key, so don't ask for one.
+        del needed["LLM_API_KEY"]
 
     # items() gives each setting's name and value. Keep the names that have no value.
     missing = [setting for setting, value in needed.items() if not value]
     if missing:
         # join() lists them in one message, so they can all be fixed at once.
         raise ValueError(f"Add {' and '.join(missing)} to the .env file, then restart the app.")
+
+    if name == "custom":
+        # Pass on the address, changed if we run in Docker.
+        options["base_url"] = reach_own_computer(needed["LLM_BASE_URL"])
+        # LangChain insists on a key, so send a made-up one. The service ignores it.
+        api_key = api_key or "no-key-needed"
 
     # init_chat_model() finds the LangChain class for the integration, and creates it.
     return init_chat_model(model, model_provider=provider.integration, api_key=api_key, **options)

@@ -227,6 +227,20 @@ def test_switching_provider_needs_only_the_settings(monkeypatch, provider, key_n
     assert (getattr(model, "model_name", None) or model.model) == "another-model"
 
 
+def test_a_service_on_your_own_computer_needs_no_key(monkeypatch):
+    """The same .env works with and without Docker, and with an empty key."""
+    # Use a local service, and leave the key empty.
+    settings = {"LLM_PROVIDER": "custom", "LLM_MODEL": "m", "LLM_API_KEY": "", "LLM_BASE_URL": "http://localhost:8484"}
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    # delenv() removes a setting, as if we run without Docker.
+    monkeypatch.delenv("RUNNING_IN_DOCKER", raising=False)
+    assert llm.load_model().openai_api_base == "http://localhost:8484"
+    # Inside Docker, the address changes to Docker's name for your computer.
+    monkeypatch.setenv("RUNNING_IN_DOCKER", "1")
+    assert llm.load_model().openai_api_base == "http://host.docker.internal:8484"
+
+
 def test_missing_settings_are_named(monkeypatch):
     """The error says exactly what to add to .env."""
     # Choose "custom", and leave everything it needs empty.
@@ -234,7 +248,7 @@ def test_missing_settings_are_named(monkeypatch):
     for name in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):
         monkeypatch.setenv(name, "")
     # pytest.raises() passes only if the code inside raises this error with this text.
-    with pytest.raises(ValueError, match="LLM_API_KEY and LLM_MODEL and LLM_BASE_URL"):
+    with pytest.raises(ValueError, match="Add LLM_MODEL and LLM_BASE_URL"):
         llm.load_model()
 
     # An unknown name lists the ones we support.

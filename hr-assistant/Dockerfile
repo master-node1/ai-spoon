@@ -23,8 +23,10 @@ COPY policies ./policies
 RUN mkdir -p /home/app/.cache/fastembed && chown -R app:app /home/app/.cache
 USER app
 
-# Show print() output right away, and turn off Streamlit's usage statistics.
+# Show print() output right away, turn off Streamlit's usage statistics, and tell llm.py
+# that it runs in Docker.
 ENV PYTHONUNBUFFERED=1 \
+    RUNNING_IN_DOCKER=1 \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
 
 EXPOSE 8501
