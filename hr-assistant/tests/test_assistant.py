@@ -1,0 +1,230 @@
+"""Tests for the assistant. Run them with:  python -m pytest
+
+They use the real embedding model and a fake LLM, so they need no API key. They
+check the search and what we send to the LLM, not how good its answers are.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+from langchain_core.language_models import FakeListChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.outputs import ChatGenerationChunk
+from qdrant_client import QdrantClient
+from streamlit.testing.v1 import AppTest
+
+# Add hr-assistant/ to the places Python imports from, so the imports below work.
+APP_DIR = Path(__file__).parent.parent
+sys.path.insert(0, str(APP_DIR))
+
+import llm
+import vector_store
+from assistant import HRAssistant
+from ingest import load_chunks, load_sections
+from vector_store import has_policies, open_vector_store, replace_all_chunks
+
+
+class RecordingModel(FakeListChatModel):
+    """A fake LLM that gives fixed replies and remembers the messages it was sent."""
+
+    calls: list = []
+
+    def _call(self, messages, *args, **kwargs):
+        """LangChain runs this for invoke(). Save the messages, then reply."""
+        # append() saves the messages. super() is the normal fake model.
+        self.calls.append(messages)
+        return super()._call(messages, *args, **kwargs)
+
+    def _stream(self, messages, *args, **kwargs):
+        """LangChain runs this for stream(). Save the messages, then reply in pieces."""
+        # append() saves the messages. super() is the normal fake model.
+        self.calls.append(messages)
+        yield from super()._stream(messages, *args, **kwargs)
+
+
+class SilentModel(FakeListChatModel):
+    """A fake LLM that replies with no text, as a real one can when it declines."""
+
+    def _stream(self, messages, *args, **kwargs):
+        """LangChain runs this for stream(). Send one empty piece."""
+        # ChatGenerationChunk is the wrapper LangChain expects around each piece.
+        yield ChatGenerationChunk(message=AIMessageChunk(""))
+
+
+@pytest.fixture(scope="module")  # Build the database once, and share it between the tests.
+def client():
+    """A Qdrant database that lives only in memory, filled with the sample policies."""
+    # ":memory:" keeps the tests away from your real database, local or hosted.
+    client = QdrantClient(":memory:")
+    # Read the sample policies, and store them.
+    replace_all_chunks(client, load_chunks())
+    return client
+
+
+@pytest.fixture(scope="module")
+def store(client):
+    """The LangChain wrapper around that database."""
+    # Open the collection that the client fixture filled.
+    return open_vector_store(client)
+
+
+# parametrize() runs the test once for each (question, section) pair.
+@pytest.mark.parametrize(
+    "question, section",
+    [
+        ("How many vacation days do I get?", "Leave Policy > Annual leave"),
+        ("Can I move unused holidays to next year?", "Leave Policy > Carrying leave over"),
+        ("Do I need a doctor's note when I'm ill?", "Leave Policy > Sick leave"),
+        ("I'm having a baby, how much time off is there?", "Leave Policy > Parental leave"),
+        ("How many days a week can I work from home?", "Remote Work Policy > Hybrid schedule"),
+        ("Can I work from Spain for a month?", "Remote Work Policy > Working from another country"),
+        ("What is the hotel limit per night?", "Travel and Expenses Policy > Flights and hotels"),
+        ("Will the company pay for an AWS certification?", "Benefits Policy > Learning budget"),
+        ("My colleague is bullying me, who do I tell?", "Code of Conduct > Reporting a concern"),
+        ("How much notice do I give if I resign?", "Code of Conduct > Leaving the company"),
+    ],
+)
+def test_search_finds_the_right_section(store, question, section):
+    """The right policy section is among the chunks, even when the words differ."""
+    # Ask with a fake LLM, because only the chunks matter here.
+    _, chunks = HRAssistant(store, FakeListChatModel(responses=["ok"])).ask(question, [])
+    assert section in [chunk.metadata["section"] for chunk in chunks]
+
+
+def test_the_model_gets_the_excerpts_and_the_question(store):
+    """The LLM is sent the policy text it needs, and the employee's own question."""
+    # Create the fake LLM, and ask it a first question.
+    model = RecordingModel(responses=["You get 12 days."], calls=[])
+    stream, _ = HRAssistant(store, model).ask("How many sick days do I get?", [])
+    # join() reads the whole stream into one text.
+    assert "".join(stream) == "You get 12 days."
+    system, question = model.calls[0]
+    assert "12 paid sick days" in system.content
+    assert question.content == "How many sick days do I get?"
+
+
+def test_a_follow_up_is_rewritten_before_the_search(store):
+    """A short follow-up is searched with its rewritten version."""
+    # The fake LLM's first reply is the rewritten question, and its second is the answer.
+    model = RecordingModel(responses=["What is the notice period for managers?", "60 days."], calls=[])
+    history = [HumanMessage("What is the notice period?"), AIMessage("30 days.")]
+    # Ask the follow-up, with the earlier messages.
+    stream, chunks = HRAssistant(store, model).ask("And for managers?", history)
+    # join() reads the whole stream into one text.
+    assert "".join(stream) == "60 days."
+    assert chunks[0].metadata["section"] == "Code of Conduct > Leaving the company"
+
+
+def test_an_empty_reply_points_to_hr(store):
+    """The employee never sees a blank answer."""
+    # Ask an LLM that says nothing.
+    stream, _ = HRAssistant(store, SilentModel(responses=[""])).ask("Hi", [])
+    # join() reads the whole stream into one text.
+    assert "hr@spoonworks.example" in "".join(stream)
+
+
+def test_ingesting_again_matches_the_folder(tmp_path):
+    """Running ingest again makes no duplicates, and removes policies that are gone."""
+    # Make a policies folder with two files, and an empty database.
+    (tmp_path / "pets.md").write_text("# Pets\n\n## Dogs\nDogs are welcome.\n\n## Cats\nNo cats.")
+    (tmp_path / "parking.txt").write_text("Parking is free.")
+    client = QdrantClient(":memory:")
+    assert not has_policies(client)
+    # Load the folder twice. There should still be 3 chunks.
+    replace_all_chunks(client, load_chunks(tmp_path))
+    replace_all_chunks(client, load_chunks(tmp_path))
+    assert has_policies(client)
+    assert client.count("hr_policies").count == 3
+
+    # Delete one file with unlink(), change the other, and load the folder again.
+    (tmp_path / "parking.txt").unlink()
+    (tmp_path / "pets.md").write_text("# Pets\n\n## Dogs\nDogs must stay home.")
+    replace_all_chunks(client, load_chunks(tmp_path))
+    # Search for more chunks than there are. Only the new text should come back.
+    found = open_vector_store(client).similarity_search("pets", k=10)
+    assert [chunk.page_content for chunk in found] == ["Pets > Dogs\nDogs must stay home."]
+
+
+def test_a_pdf_is_read_page_by_page(tmp_path):
+    """Each page of a PDF becomes a section labelled with its page number."""
+    # Write a tiny one-page PDF by hand. pypdf repairs its missing index table.
+    text = b"BT /F1 12 Tf 72 720 Td (Dogs are welcome on Fridays.) Tj ET"
+    pdf = tmp_path / "pets.pdf"
+    pdf.write_bytes(
+        b"%PDF-1.4\n"
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
+        b"4 0 obj<</Length " + str(len(text)).encode() + b">>stream\n" + text + b"\nendstream endobj\n"
+        b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+        b"trailer<</Root 1 0 R/Size 6>>\nstartxref\n0\n%%EOF"
+    )
+    # Read the PDF, and check its text and label.
+    (section,) = load_sections(pdf)
+    assert "Dogs are welcome on Fridays." in section.page_content
+    assert section.metadata["section"] == "pets, page 1"
+
+
+def test_the_chat_page_answers_and_remembers(client, monkeypatch):
+    """The page shows an answer, and sends the earlier turn along with a follow-up."""
+    # The replies are: first answer, rewritten follow-up, second answer.
+    model = RecordingModel(responses=["Up to $180.", "Hotel limit in high-cost cities?", "Up to $250."], calls=[])
+    # monkeypatch swaps these for one test only: a fake LLM and the test database.
+    monkeypatch.setattr(llm, "load_model", lambda: model)
+    monkeypatch.setattr(vector_store, "connect", lambda: client)
+
+    # AppTest runs the Streamlit page without a browser. run() draws it once.
+    page = AppTest.from_file(str(APP_DIR / "app.py"), default_timeout=30).run()
+    # Type two questions into the chat box, drawing the page again after each.
+    page.chat_input[0].set_value("What is the hotel limit?").run()
+    page.chat_input[0].set_value("And in expensive cities?").run()
+
+    assert not page.exception and not page.error
+    # Collect the text on the page, and check that both answers are on it.
+    shown = [element.value for element in page.markdown]
+    assert "Up to \\$180." in shown and "Up to \\$250." in shown
+    # The last call must include the first answer, without the backslash.
+    assert "Up to $180." in [message.content for message in model.calls[-1]]
+
+
+# Run this test once for each provider that needs only a key.
+@pytest.mark.parametrize(
+    "provider, key_name, model_name",
+    [
+        ("claude", "ANTHROPIC_API_KEY", "claude-haiku-5-5"),
+        ("openai", "OPENAI_API_KEY", "gpt-6-luna"),
+        ("deepseek", "DEEPSEEK_API_KEY", "deepseek-flash"),
+        ("minimax", "MINIMAX_API_KEY", "MiniMax-M3.1-Flash"),
+    ],
+)
+def test_switching_provider_needs_only_the_settings(monkeypatch, provider, key_name, model_name):
+    """Each provider loads its default model, and LLM_MODEL overrides it."""
+    # setenv() sets a setting for this test only. Creating a model sends nothing yet.
+    monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv(key_name, "test")
+    monkeypatch.setenv("LLM_MODEL", "")
+    # LangChain classes name this field "model" or "model_name", so ask for either.
+    model = llm.load_model()
+    assert (getattr(model, "model_name", None) or model.model) == model_name
+    # Now choose another model.
+    monkeypatch.setenv("LLM_MODEL", "another-model")
+    model = llm.load_model()
+    assert (getattr(model, "model_name", None) or model.model) == "another-model"
+
+
+def test_missing_settings_are_named(monkeypatch):
+    """The error says exactly what to add to .env."""
+    # Choose "custom", and leave everything it needs empty.
+    monkeypatch.setenv("LLM_PROVIDER", "custom")
+    for name in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):
+        monkeypatch.setenv(name, "")
+    # pytest.raises() passes only if the code inside raises this error with this text.
+    with pytest.raises(ValueError, match="LLM_API_KEY and LLM_MODEL and LLM_BASE_URL"):
+        llm.load_model()
+
+    # An unknown name lists the ones we support.
+    monkeypatch.setenv("LLM_PROVIDER", "nobody")
+    with pytest.raises(ValueError, match="claude, openai, deepseek, minimax, custom"):
+        llm.load_model()
