@@ -4,8 +4,8 @@ A vector database stores each text together with a list of numbers (a "vector")
 that represents its meaning. Texts with similar meanings get similar vectors, so
 a question can find the right policy even when it uses different words.
 
-We use Qdrant. It runs in the cloud when QDRANT_URL is set in .env, and in a
-folder on your computer when it is not. The rest of the code is the same.
+We use Qdrant. When QDRANT_URL is set, it is a server: Qdrant Cloud, or the Docker
+container. Without it, it is a folder on your computer. The rest of the code is the same.
 """
 
 import os
@@ -57,12 +57,13 @@ class LocalEmbeddings(Embeddings):
 
 
 def connect() -> QdrantClient:
-    """Connect to Qdrant: the hosted cluster if .env names one, or else a local folder."""
+    """Connect to Qdrant: the server at QDRANT_URL if it is set, or else a local folder."""
     # os.getenv() reads a setting, and returns None when it is not there.
     url = os.getenv("QDRANT_URL")
     if url:
-        # The hosted cluster. timeout=30 gives a slow connection 30 seconds.
-        return QdrantClient(url=url, api_key=os.getenv("QDRANT_API_KEY"), timeout=30)
+        # A Qdrant server: the hosted cluster, or the Docker container, which has no key.
+        # "or None" turns an empty key into no key. timeout=30 allows a slow connection 30 seconds.
+        return QdrantClient(url=url, api_key=os.getenv("QDRANT_API_KEY") or None, timeout=30)
     # The local folder. Only one program can have it open at a time.
     # The extra setting is needed because Streamlit answers each message in a new thread.
     return QdrantClient(path=str(LOCAL_DB_DIR), force_disable_check_same_thread=True)

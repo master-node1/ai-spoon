@@ -5,6 +5,7 @@ This repo is for learning AI concepts. The reader may be new to Python, LangChai
 ## Layout
 
 - Each project is a top-level folder with its own `README.md`, `requirements.txt` and tests. List it in the root `README.md`.
+- Each project also has a `Dockerfile` and a `docker-compose.yml` that start it with one command, and Mermaid diagrams in `docs/architecture/architecture-diagrams.md`.
 - `hr-assistant/` is a RAG chat app: LangChain, a Qdrant vector database, Streamlit, and an LLM from any provider.
 
 ## Code style
@@ -16,7 +17,7 @@ This repo is for learning AI concepts. The reader may be new to Python, LangChai
 
 ## Working on hr-assistant
 
-Run these inside `hr-assistant/`, with its virtual environment active:
+The whole app runs with `docker compose up -d --build`. To run its parts, use these inside `hr-assistant/`, with its virtual environment active:
 
 ```bash
 pip install -r requirements.txt
@@ -41,4 +42,4 @@ python -m pytest                          # tests, no API key needed
 
 ## Before you finish
 
-Run the tests, and update the README if setup, commands or behaviour changed.
+Run the tests. Update the README if setup, commands or behaviour changed, and the diagrams if the parts or the flow changed.

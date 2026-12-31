@@ -93,7 +93,8 @@ def main() -> None:
     # Connect to Qdrant, and store the chunks there.
     replace_all_chunks(connect(), chunks)
     # Tell the user that it worked, and where the chunks went.
-    place = "Qdrant Cloud" if os.getenv("QDRANT_URL") else "the local folder qdrant_db/"
+    # os.getenv() returns None or an empty text when there is no server address.
+    place = os.getenv("QDRANT_URL") or "the local folder qdrant_db/"
     print(f"Stored {len(chunks)} chunks in {place}.")
 
 

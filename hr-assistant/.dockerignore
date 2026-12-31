@@ -1,0 +1,14 @@
+# Files that must not go into the image: secrets, local data and tools.
+.env
+.venv
+qdrant_db
+**/__pycache__
+.pytest_cache
+.git
+.gitignore
+.dockerignore
+Dockerfile
+docker-compose.yml
+docs
+tests
+README.md
