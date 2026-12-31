@@ -135,12 +135,12 @@ Set `LLM_PROVIDER` and that provider's key in `.env`, then restart the app (in D
 | `openai` | `OPENAI_API_KEY` | `gpt-6-luna` | $0.10 / $0.50 |
 | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` | $0.15 / $0.60, double at peak hours |
 | `minimax` | `MINIMAX_API_KEY` | `MiniMax-M3.1-Flash` | $0.15 / $0.60 |
-| `custom` | `LLM_API_KEY` | none, so set `LLM_MODEL` and `LLM_BASE_URL` | Depends on the service |
+| `custom` | `LLM_API_KEY`, if the service has one | none, so set `LLM_MODEL` and `LLM_BASE_URL` | Depends on the service |
 
 Prices were looked up on 31 December 2026, and some come from third-party pages. Check the provider's own page before you rely on them.
 
 - To use another model from the same provider, set `LLM_MODEL`.
-- `custom` works with any service that copies the OpenAI API, such as OpenRouter, Groq or a model on your own computer with Ollama. From inside Docker, your computer is `host.docker.internal`, not `localhost`.
+- `custom` works with any service that copies the OpenAI API, such as OpenRouter, Groq or a model on your own computer with Ollama. For a service on your own computer, `http://localhost:...` works with and without Docker, and `LLM_API_KEY` can stay empty if it has no key. Most services need `/v1` at the end of the address.
 - To add a provider for good, add one entry to `PROVIDERS` in `llm.py`.
 
 ## The files
@@ -190,9 +190,11 @@ To load the policies again, run `docker compose run --rm ingest`. Without Docker
 | "Add ... to the .env file" | Fill in the settings it names, and restart the app |
 | `service "ingest" didn't complete successfully` | Run `docker compose logs ingest`. The last lines say what went wrong |
 | "The embedding model could not be downloaded" | Your network blocks Hugging Face. [Use Qdrant Cloud](#use-the-hosted-vector-database), which creates the embeddings for you |
+| "Could not connect to Qdrant" | Check in the [Qdrant console](https://cloud.qdrant.io) that the cluster is running, and that `QDRANT_URL` is its endpoint. If both are right, your network or VPN may block it |
+| "Qdrant ... refused the request" | Check `QDRANT_URL` and `QDRANT_API_KEY`. The key may have expired |
 | An error that mentions "inference" | In the Qdrant console, open your cluster's **Inference** tab, and turn inference on |
+| "The model could not be reached" | With `custom`, check that the service is running and that `LLM_BASE_URL` is right. On Linux with Docker, the service must accept connections from other addresses than `127.0.0.1` |
 | "The vector database is empty" | Load the policies again, and reload the page |
 | Answers use an old policy | Load the policies again |
 | "Storage folder ... is already accessed" | The local folder allows one program at a time. Stop the app before you run another command |
 | "port is already allocated" | Another program uses the port. Set `APP_PORT` or `QDRANT_PORT` in `.env` to a free one |
-| Qdrant can't be reached, or says "forbidden" | Check in the Qdrant console that the cluster isn't suspended and the key hasn't expired |

@@ -90,8 +90,13 @@ def main() -> None:
     if not chunks:
         # SystemExit stops the program with a message instead of a long error trace.
         raise SystemExit(f"No policy text found in {POLICIES_DIR}")
-    # Connect to Qdrant, and store the chunks there.
-    replace_all_chunks(connect(), chunks)
+    try:
+        # Connect to Qdrant, and store the chunks there.
+        replace_all_chunks(connect(), chunks)
+    except RuntimeError as error:
+        # Our own errors explain what to do, so show only the message. SystemExit also
+        # tells Docker that this step failed.
+        raise SystemExit(f"Could not load the policies. {error}") from error
     # Tell the user that it worked, and where the chunks went.
     # os.getenv() returns None or an empty text when there is no server address.
     place = os.getenv("QDRANT_URL") or "the local folder qdrant_db/"
