@@ -13,7 +13,7 @@ flowchart TB
         ui["Chat page<br/>app.py · Streamlit"]
         rag["HR assistant<br/>assistant.py · LangChain"]
         ing["Ingest<br/>ingest.py"]
-        emb["Embedding model<br/>all-MiniLM-L6-v2 · vector_store.py"]
+        emb["Embeddings<br/>vector_store.py · all-MiniLM-L6-v2"]
         fac["LLM settings<br/>llm.py"]
         pol[/"Policy files<br/>policies/"/]
     end
@@ -30,7 +30,9 @@ flowchart TB
     rag -- "rules + chunks + question" --> llm
 ```
 
-Only two things can live outside your computer: the vector database, if you use Qdrant Cloud, and the LLM provider. Embeddings always run locally.
+Only two things can live outside your computer: the vector database, if you use Qdrant Cloud, and the LLM provider.
+
+**With Qdrant Cloud, the embedding model runs there too.** `vector_store.py` then sends plain text, and Qdrant Cloud creates the vector. Nothing is downloaded from Hugging Face, which some networks block.
 
 ## 2. Loading the policies
 
@@ -40,7 +42,7 @@ Only two things can live outside your computer: the vector database, if you use 
 sequenceDiagram
     participant I as ingest.py
     participant P as policies/
-    participant E as Embedding model
+    participant E as Embedding model<br/>(on your computer or in Qdrant Cloud)
     participant Q as Qdrant
     I->>P: Read the .md, .txt and .pdf files
     I->>I: Split by heading, then into chunks of up to 800 characters
@@ -72,7 +74,7 @@ sequenceDiagram
     A-->>U: The answer, and the policy text it came from
 ```
 
-The question is turned into a vector on your computer before the search. If the chunks don't hold the answer, the rules tell the LLM to say so and suggest emailing HR.
+Before the search, the question is turned into a vector by the same embedding model. If the chunks don't hold the answer, the rules tell the LLM to say so and suggest emailing HR.
 
 ## 4. The Docker setup
 
@@ -99,6 +101,6 @@ If `.env` has a `QDRANT_URL`, `ingest` and `app` use that cluster, and the `qdra
 | --- | --- | --- |
 | LangChain | It is what this project practises, and it gives every LLM the same interface | One more library to learn |
 | Qdrant | Has a free hosted tier, and the same code works in the cloud, in Docker and in a folder | The free cluster is deleted after 4 weeks without use |
-| Local embeddings | Free, and policies aren't sent to an embedding service | A small model, best with English text |
+| Embeddings from Qdrant Cloud, or local without it | Free, and Qdrant Cloud needs no download from Hugging Face. Both use the same model | A small model, best with English text. Qdrant Cloud also receives the questions |
 | Rebuild the whole collection on ingest | Simple, and no old policy text can stay behind | Searches find nothing for the few seconds it takes |
 | No login | Keeps the example small | Only this computer can open it in Docker. Add a login before sharing it |

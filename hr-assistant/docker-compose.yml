@@ -22,7 +22,7 @@ x-app: &app
   volumes:
     # Read the policies from your folder, so that a change needs no rebuild.
     - ./policies:/app/policies:ro
-    # Keep the embedding model, so that it downloads only once.
+    # Keep the embedding model, so that it downloads only once. Unused with Qdrant Cloud.
     - model-cache:/home/app/.cache/fastembed
   logging: *logging
 

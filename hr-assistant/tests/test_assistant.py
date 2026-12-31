@@ -1,13 +1,14 @@
 """Tests for the assistant. Run them with:  python -m pytest
 
-They use the real embedding model and a fake LLM, so they need no API key. They
-check the search and what we send to the LLM, not how good its answers are.
+They use the real embedding model and a fake LLM, so they need no API key. Tests
+that need the model are skipped if your network blocks its download. They check the search and what we send to the LLM, not how good its answers are.
 """
 
 import sys
 from pathlib import Path
 
 import pytest
+from langchain_core.documents import Document
 from langchain_core.language_models import FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
@@ -52,8 +53,19 @@ class SilentModel(FakeListChatModel):
         yield ChatGenerationChunk(message=AIMessageChunk(""))
 
 
+@pytest.fixture(scope="module")
+def local_model():
+    """Skip the tests that need the embedding model, if it can't be downloaded here."""
+    try:
+        # Load the model once, which also downloads it if needed.
+        vector_store.LocalEmbeddings()
+    except RuntimeError as error:
+        # skip() marks these tests as skipped, and shows the reason.
+        pytest.skip(str(error))
+
+
 @pytest.fixture(scope="module")  # Build the database once, and share it between the tests.
-def client():
+def client(local_model):
     """A Qdrant database that lives only in memory, filled with the sample policies."""
     # ":memory:" keeps the tests away from your real database, local or hosted.
     client = QdrantClient(":memory:")
@@ -124,7 +136,7 @@ def test_an_empty_reply_points_to_hr(store):
     assert "hr@spoonworks.example" in "".join(stream)
 
 
-def test_ingesting_again_matches_the_folder(tmp_path):
+def test_ingesting_again_matches_the_folder(local_model, tmp_path):
     """Running ingest again makes no duplicates, and removes policies that are gone."""
     # Make a policies folder with two files, and an empty database.
     (tmp_path / "pets.md").write_text("# Pets\n\n## Dogs\nDogs are welcome.\n\n## Cats\nNo cats.")
@@ -228,3 +240,37 @@ def test_missing_settings_are_named(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "nobody")
     with pytest.raises(ValueError, match="claude, openai, deepseek, minimax, custom"):
         llm.load_model()
+
+
+def test_qdrant_cloud_creates_the_embeddings(monkeypatch):
+    """With a cloud cluster, we send plain text and the model's name, and load no local model."""
+    # Point to a made-up cluster. Creating the client doesn't connect yet.
+    monkeypatch.setenv("QDRANT_URL", "https://example.eu-west-1.aws.cloud.qdrant.io")
+    client = vector_store.connect()
+    # Fail the test if anything loads the local model.
+    monkeypatch.setattr(vector_store, "LocalEmbeddings", lambda: pytest.fail("loaded the local model"))
+    # Replace the functions that would use the network. sent collects what we would store.
+    sent = []
+    monkeypatch.setattr(client, "collection_exists", lambda name: False)
+    monkeypatch.setattr(client, "create_collection", lambda name, vectors_config: None)
+    monkeypatch.setattr(client, "upsert", lambda collection_name, points: sent.extend(points))
+
+    # Store two chunks, and look at what was sent.
+    replace_all_chunks(client, [Document("Dogs are welcome."), Document("No cats.")])
+    texts = [point.vector[""] for point in sent]
+    assert [text.text for text in texts] == ["Dogs are welcome.", "No cats."]
+    assert {text.model for text in texts} == {"sentence-transformers/all-MiniLM-L6-v2"}
+
+
+def test_a_blocked_model_download_says_what_to_do(monkeypatch):
+    """If Hugging Face is blocked, the error suggests Qdrant Cloud."""
+
+    def blocked_model(name, cache_dir):
+        """Stand in for FastEmbed when it can't reach Hugging Face."""
+        # Raise the error that FastEmbed gives.
+        raise ValueError("Could not load model from any source.")
+
+    monkeypatch.setattr(vector_store, "TextEmbedding", blocked_model)
+    # pytest.raises() passes only if the code inside raises this error with this text.
+    with pytest.raises(RuntimeError, match="set QDRANT_URL"):
+        vector_store.LocalEmbeddings()
