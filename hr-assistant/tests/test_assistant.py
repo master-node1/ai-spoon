@@ -12,6 +12,7 @@ from langchain_core.documents import Document
 from langchain_core.language_models import FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
+from openai import OpenAIError
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from streamlit.testing.v1 import AppTest
@@ -20,6 +21,7 @@ from streamlit.testing.v1 import AppTest
 APP_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(APP_DIR))
 
+import embeddings
 import llm
 import vector_store
 from assistant import HRAssistant
@@ -54,12 +56,20 @@ class SilentModel(FakeListChatModel):
         yield ChatGenerationChunk(message=AIMessageChunk(""))
 
 
+@pytest.fixture(autouse=True)  # Runs by itself before every test.
+def no_embedding_settings(monkeypatch):
+    """Ignore the embedding settings of your own computer, so that no test calls a real service."""
+    for name in ("EMBEDDING_MODEL", "EMBEDDING_BASE_URL", "EMBEDDING_API_KEY"):
+        # delenv() removes the setting during the test.
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture(scope="module")
 def local_model():
     """Skip the tests that need the embedding model, if it can't be downloaded here."""
     try:
         # Load the model once, which also downloads it if needed.
-        vector_store.LocalEmbeddings()
+        embeddings.LocalEmbeddings()
     except RuntimeError as error:
         # skip() marks these tests as skipped, and shows the reason.
         pytest.skip(str(error))
@@ -264,7 +274,7 @@ def test_qdrant_cloud_creates_the_embeddings(monkeypatch):
     monkeypatch.setattr(vector_store, "check_connection", lambda client, url: None)
     client = vector_store.connect()
     # Fail the test if anything loads the local model.
-    monkeypatch.setattr(vector_store, "LocalEmbeddings", lambda: pytest.fail("loaded the local model"))
+    monkeypatch.setattr(embeddings, "LocalEmbeddings", lambda: pytest.fail("loaded the local model"))
     # Replace the functions that would use the network. sent collects what we would store.
     sent = []
     monkeypatch.setattr(client, "collection_exists", lambda name: False)
@@ -278,18 +288,77 @@ def test_qdrant_cloud_creates_the_embeddings(monkeypatch):
     assert {text.model for text in texts} == {"sentence-transformers/all-MiniLM-L6-v2"}
 
 
+def test_a_service_can_create_the_embeddings(monkeypatch):
+    """With EMBEDDING_MODEL set, the service makes the vectors, and the collection gets their length."""
+    monkeypatch.setenv("EMBEDDING_MODEL", "some-model")
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8484")
+    # Stand in for the service. Its vectors have 2 numbers: one for dogs, one for everything else.
+    vector = lambda text: [1.0, 0.0] if "dog" in text.lower() else [0.0, 1.0]
+    monkeypatch.setattr(embeddings.OpenAIEmbeddings, "embed_query", lambda self, text: vector(text))
+    monkeypatch.setattr(
+        embeddings.OpenAIEmbeddings, "embed_documents", lambda self, texts: [vector(text) for text in texts]
+    )
+    client = QdrantClient(":memory:")
+    replace_all_chunks(client, [Document("Dogs are welcome."), Document("No cats.")])
+    # get_collection() describes the collection, including the length of its vectors.
+    assert client.get_collection(vector_store.COLLECTION).config.params.vectors.size == 2
+    # similarity_search() embeds the question, and returns the closest chunk.
+    found = open_vector_store(client).similarity_search("Can I bring my dog?", k=1)
+    assert found[0].page_content == "Dogs are welcome."
+
+
+def test_the_llm_key_goes_only_to_the_llm_service(monkeypatch):
+    """The embeddings share the LLM's address and key, unless they have their own address."""
+    monkeypatch.delenv("RUNNING_IN_DOCKER", raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm")
+    monkeypatch.setenv("LLM_API_KEY", "llm-key")
+    service = embeddings.service_embeddings("some-model")
+    # get_secret_value() shows the key, which LangChain hides when it is printed.
+    assert (service.openai_api_base, service.openai_api_key.get_secret_value()) == ("http://llm", "llm-key")
+    # Another address must not receive the LLM's key.
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://other")
+    service = embeddings.service_embeddings("some-model")
+    assert (service.openai_api_base, service.openai_api_key.get_secret_value()) == ("http://other", "no-key-needed")
+
+
+def test_a_failing_embedding_service_keeps_the_old_policies(monkeypatch):
+    """The error says what to check, and nothing is deleted."""
+    monkeypatch.setenv("EMBEDDING_MODEL", "chat-model")
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm")
+
+    def fail(self, text):
+        """Stand in for a service that doesn't have the model."""
+        raise OpenAIError("no such model")
+
+    monkeypatch.setattr(embeddings.OpenAIEmbeddings, "embed_query", fail)
+    client = QdrantClient(":memory:")
+    # Fail the test if the old policies are deleted.
+    monkeypatch.setattr(client, "collection_exists", lambda name: True)
+    monkeypatch.setattr(client, "delete_collection", lambda name: pytest.fail("deleted the old policies"))
+    # pytest.raises() passes only if the code inside raises this error with this text.
+    with pytest.raises(RuntimeError, match="'chat-model'.*no such model.*EMBEDDING_"):
+        replace_all_chunks(client, [Document("Dogs are welcome.")])
+
+
+def test_an_embedding_model_needs_an_address(monkeypatch):
+    """The error names the setting that is missing."""
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    with pytest.raises(RuntimeError, match="add EMBEDDING_BASE_URL"):
+        embeddings.service_embeddings("some-model")
+
+
 def test_a_blocked_model_download_says_what_to_do(monkeypatch):
-    """If Hugging Face is blocked, the error suggests Qdrant Cloud."""
+    """If Hugging Face is blocked, the error suggests another way to create the embeddings."""
 
     def blocked_model(name, cache_dir):
         """Stand in for FastEmbed when it can't reach Hugging Face."""
         # Raise the error that FastEmbed gives.
         raise ValueError("Could not load model from any source.")
 
-    monkeypatch.setattr(vector_store, "TextEmbedding", blocked_model)
+    monkeypatch.setattr(embeddings, "TextEmbedding", blocked_model)
     # pytest.raises() passes only if the code inside raises this error with this text.
-    with pytest.raises(RuntimeError, match="set QDRANT_URL"):
-        vector_store.LocalEmbeddings()
+    with pytest.raises(RuntimeError, match="set EMBEDDING_MODEL"):
+        embeddings.LocalEmbeddings()
 
 
 def test_a_short_connection_problem_is_tried_again(monkeypatch):
