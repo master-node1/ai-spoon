@@ -40,6 +40,11 @@ python -m pytest                          # tests, no API key needed
 - `qdrant_db/`, which `ingest.py` creates
 - Real company policies or personal data
 
+## Commits and pull requests
+
+- Commit as the repo owner, not as the agent.
+- Don't add lines that credit an AI tool or link to its session, such as `Co-Authored-By: Claude`.
+
 ## Before you finish
 
 Run the tests. Update the README if setup, commands or behaviour changed, and the diagrams if the parts or the flow changed.
