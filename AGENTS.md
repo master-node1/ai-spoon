@@ -31,8 +31,8 @@ python -m pytest                          # tests, no API key needed
 - When you add or change a sample policy, add a question for it to `test_search_finds_the_right_section`.
 - Keep chunks below 256 tokens (about 1,000 characters), because the embedding model ignores the rest.
 - Keep it cheap to run: free embeddings, a free Qdrant cluster, and a low-cost default model for each provider.
-- With Qdrant Cloud, the app must work without huggingface.co, because some networks block it. Don't get around such a block with a mirror.
-- Keep it independent of the LLM provider. Only `llm.py` may name one, and the rest uses LangChain's `invoke()` and `stream()`. Read replies with `.text`, which leaves out the model's thinking.
+- With `EMBEDDING_MODEL` set, or with Qdrant Cloud, the app must work without huggingface.co, because some networks block it. Don't get around such a block with a mirror.
+- Keep it independent of the LLM provider. Only `llm.py` and `embeddings.py` may name one, and the rest uses LangChain's `invoke()` and `stream()`. Read replies with `.text`, which leaves out the model's thinking.
 - Model names and prices change often. Look them up before you edit them.
 
 ## Never commit

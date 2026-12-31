@@ -51,7 +51,7 @@ def load_sections(path: Path) -> list[Document]:
 def split_into_chunks(sections: list[Document]) -> list[Document]:
     """Cut long sections into smaller chunks.
 
-    The embedding model only reads the first 256 tokens (about 1,000 characters)
+    The free embedding model only reads the first 256 tokens (about 1,000 characters)
     of a text, so chunks must stay below that. The overlap repeats a little text
     in both chunks, so that a sentence near a cut keeps its context.
     """
